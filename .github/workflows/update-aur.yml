@@ -1,0 +1,105 @@
+name: Update AUR packages
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force_push:
+        description: 'Force push to AUR even if version has not changed'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  update-bin:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check latest upstream release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release_json="$(gh api repos/OthmaneBlial/MobaRust/releases --jq 'map(select(.draft == false)) | .[0]')"
+          tag="$(jq -r '.tag_name' <<< "$release_json")"
+          version="${tag#v}"
+          current="$(sed -n 's/^pkgver=//p' mobarust-bin/PKGBUILD)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          if [[ "$version" != "$current" ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update mobarust-bin PKGBUILD and .SRCINFO
+        if: steps.release.outputs.changed == 'true'
+        run: |
+          version="${{ steps.release.outputs.version }}"
+          tag="${{ steps.release.outputs.tag }}"
+          base_url="https://github.com/OthmaneBlial/MobaRust/releases/download/$tag"
+
+          sha_x64="$(curl -fsSL "$base_url/SHA256SUMS-linux-x64.txt" | awk "/MobaRust-${version}-linux-x64\.tar\.gz$/ {print \$1}")"
+          sha_arm64="$(curl -fsSL "$base_url/SHA256SUMS-linux-arm64.txt" | awk "/MobaRust-${version}-linux-arm64\.tar\.gz$/ {print \$1}")"
+
+          if [[ -z "$sha_x64" || -z "$sha_arm64" ]]; then
+            echo "Missing release checksums for $tag" >&2
+            exit 1
+          fi
+
+          sed -i \
+            -e "s/^pkgver=.*/pkgver=$version/" \
+            -e "s/^pkgrel=.*/pkgrel=1/" \
+            -e "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('$sha_x64')/" \
+            -e "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('$sha_arm64')/" \
+            mobarust-bin/PKGBUILD
+
+          sed -i \
+            -e "s/^\tpkgver = .*/\tpkgver = $version/" \
+            -e "s/^\tpkgrel = .*/\tpkgrel = 1/" \
+            -e "s/^\tprovides = mobarust=.*/\tprovides = mobarust=$version/" \
+            -e "s|^\tsource_x86_64 = .*|\tsource_x86_64 = https://github.com/OthmaneBlial/MobaRust/releases/download/v${version}/MobaRust-${version}-linux-x64.tar.gz|" \
+            -e "s|^\tsource_aarch64 = .*|\tsource_aarch64 = https://github.com/OthmaneBlial/MobaRust/releases/download/v${version}/MobaRust-${version}-linux-arm64.tar.gz|" \
+            -e "s/^\tsha256sums_x86_64 = .*/\tsha256sums_x86_64 = $sha_x64/" \
+            -e "s/^\tsha256sums_aarch64 = .*/\tsha256sums_aarch64 = $sha_arm64/" \
+            mobarust-bin/.SRCINFO
+
+      - name: Commit and push GitHub repo update
+        if: steps.release.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add mobarust-bin/PKGBUILD mobarust-bin/.SRCINFO
+          git commit -m "mobarust-bin: update to v${{ steps.release.outputs.version }}"
+          git push
+
+      - name: Push mobarust-bin to AUR
+        if: (steps.release.outputs.changed == 'true' || inputs.force_push == true) && secrets.AUR_SSH_PRIVATE_KEY != ''
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+
+          GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o IdentitiesOnly=yes" \
+            git clone ssh://aur@aur.archlinux.org/mobarust-bin.git /tmp/aur-mobarust-bin
+
+          cp mobarust-bin/PKGBUILD mobarust-bin/.SRCINFO /tmp/aur-mobarust-bin/
+          cd /tmp/aur-mobarust-bin
+          git config user.name "Adiker"
+          git config user.email "dobry1407@gmail.com"
+          if ! git diff --quiet; then
+            git add PKGBUILD .SRCINFO
+            git commit -m "Update to v${{ steps.release.outputs.version }}"
+            GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o IdentitiesOnly=yes" git push origin master
+          fi
