@@ -81,10 +81,14 @@ jobs:
           git push
 
       - name: Push mobarust-bin to AUR
-        if: (steps.release.outputs.changed == 'true' || inputs.force_push == true) && secrets.AUR_SSH_PRIVATE_KEY != ''
+        if: steps.release.outputs.changed == 'true' || inputs.force_push == true
         env:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: |
+          if [[ -z "$AUR_SSH_PRIVATE_KEY" ]]; then
+            echo "AUR_SSH_PRIVATE_KEY secret is not configured; skipping AUR push."
+            exit 0
+          fi
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
           printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
