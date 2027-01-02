@@ -80,7 +80,7 @@ build() {
   install -Dm755 target/release/mobarust-rdp-helper \
     apps/desktop/src-tauri/helpers/mobarust-rdp-helper
 
-  cargo build --frozen --release -p mobarust
+  cargo build --frozen --release -p mobarust --features tauri/custom-protocol
 }
 
 package() {
